@@ -1,0 +1,144 @@
+name: Stress & Concurrency Test
+
+on:
+  workflow_dispatch:
+    inputs:
+      profile:
+        description: "Stress intensity profile"
+        required: true
+        default: "standard"
+        type: choice
+        options:
+          - standard
+          - extreme
+  push:
+    branches:
+      - main
+    paths:
+      - "backend/**"
+      - ".github/workflows/stress-test.yml"
+
+jobs:
+  stress-test:
+    name: Go Race & Live Stress Suite (${{ inputs.profile || 'standard' }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+
+    services:
+      postgres:
+        image: postgres:15-alpine
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_DB: etix_flash_stress
+        ports:
+          - 15434:5432
+        options: >-
+          --health-cmd pg_isready
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+
+      redis:
+        image: redis:7-alpine
+        ports:
+          - 16380:6379
+        options: >-
+          --health-cmd "redis-cli ping"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+
+      rabbitmq:
+        image: rabbitmq:3.12-alpine
+        ports:
+          - 5674:5672
+        options: >-
+          --health-cmd "rabbitmq-diagnostics -q ping"
+          --health-interval 10s
+          --health-timeout 10s
+          --health-retries 10
+
+    env:
+      DATABASE_URL: postgresql://postgres:postgres@localhost:15434/etix_flash_stress?sslmode=disable
+      REDIS_URL: redis://localhost:16380
+      RABBITMQ_URL: amqp://guest:guest@localhost:5674/
+      JWT_PRIVATE_KEY_PATH: /tmp/jwt/private.pem
+      JWT_PUBLIC_KEY_PATH: /tmp/jwt/public.pem
+      TEST_MODE: "true"
+      LOG_LEVEL: info
+      ENV: test
+      FRONTEND_URL: http://localhost:3000
+      CORS_ORIGINS: http://localhost:3000
+      STRESS_PROFILE: ${{ inputs.profile || 'standard' }}
+      STRESS_BASE_URL: http://localhost:8080
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Go
+        uses: actions/setup-go@v6
+        with:
+          go-version-file: backend/go.mod
+          cache-dependency-path: backend/go.sum
+
+      - name: Run Go Race Detector on Critical Packages + In-Proc Hammer Suite
+        working-directory: backend
+        run: |
+          mkdir -p "$RUNNER_TEMP/stress-artifacts"
+          go test -race -count=1 -v ./tests/stress/... ./internal/booking/... ./internal/payment/... ./internal/ticket/... ./internal/gate/... ./internal/worker/... ./internal/queue/... | tee "$RUNNER_TEMP/stress-artifacts/race-and-hammer.log"
+
+      - name: Generate JWT Keys
+        run: |
+          mkdir -p /tmp/jwt
+          openssl genrsa -out /tmp/jwt/private.pem 2048
+          openssl rsa -in /tmp/jwt/private.pem -pubout -out /tmp/jwt/public.pem
+
+      - name: Run Migrations & Seed Database
+        run: |
+          cd backend
+          go run ./cmd/migrate -path ./migrations -database "$DATABASE_URL" up
+          PGPASSWORD=postgres psql -h localhost -p 15434 -U postgres -d etix_flash_stress -v ON_ERROR_STOP=1 -f tests/fixtures/seed_ci.sql
+
+      - name: Inject Redis Zoned Quota
+        run: |
+          sudo apt-get update && sudo apt-get install -y redis-tools
+          redis-cli -h localhost -p 16380 SET "quota:33333333-3333-3333-3333-333333333333:VIP" 10
+
+      - name: Start Backend Server
+        working-directory: backend
+        run: |
+          nohup go run ./cmd/api > "$RUNNER_TEMP/stress-artifacts/backend.log" 2>&1 &
+          for i in $(seq 1 60); do
+            if curl -fsS http://localhost:8080/healthz/readiness > /dev/null; then
+              echo "backend ready after ${i} attempt(s)"
+              exit 0
+            fi
+            sleep 2
+          done
+          echo "backend did not become ready"
+          cat "$RUNNER_TEMP/stress-artifacts/backend.log"
+          exit 1
+
+      - name: Run Live HTTP Stress Suite
+        working-directory: backend
+        env:
+          STRESS_SUMMARY_FILE: ${{ runner.temp }}/stress-artifacts/summary.md
+        run: |
+          {
+            echo "## E-Tix Flash — Live Stress Test Summary (\`${STRESS_PROFILE}\`)"
+            echo ""
+            echo "| Scenario | Total Req | RPS | p50 | p95 | p99 | 2xx | 409 | 429 | 5xx | Notes |"
+            echo "|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---|"
+          } > "$STRESS_SUMMARY_FILE"
+          go test -tags stress -count=1 -v ./tests/stress/... -run TestLiveStress_FullSuite | tee "$RUNNER_TEMP/stress-artifacts/live-stress.log"
+          cat "$STRESS_SUMMARY_FILE" >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload Stress Test Artifacts
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: stress-test-report-${{ inputs.profile || 'standard' }}
+          path: ${{ runner.temp }}/stress-artifacts/
+          retention-days: 14

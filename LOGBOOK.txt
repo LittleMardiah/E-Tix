@@ -2139,3 +2139,10 @@ Status Akhir: ✅ READY FOR PORTFOLIO & DEMO.
 - TD-F4-03 (FIXED): Graceful shutdown di cmd/api/main.go memakai signal.NotifyContext (SIGINT/SIGTERM), sync.WaitGroup untuk 11 worker goroutines, dan *http.Server Shutdown timeout 30s.
 - TD-F4-02 (FIXED): Attempt tracking thread-safe (maxAttempts=5) di internal/worker/webhook_reconciliation.go untuk mencegah batch starvation + unit test TestRunOnce_MaxAttemptsSkipsFailingObligation.
 - TD-F9-09 (FIXED): Perbaikan seeding MinPrice/MaxPrice dengan flag hasValidPrice di internal/event/service.go + update TestBuildEventSummary_UnparsablePriceIsSkipped.
+
+---
+[2026-12-04] STRESS TEST, CONCURRENCY HAMMER & GITHUB ACTIONS WORKFLOW
+- Menambahkan suite stress test native Go: backend/tests/stress/inproc_hammer_test.go (4 skenario brutal: 300-user Atomic Bitmask Seat War, 300-worker Zoned Quota War, 150-parallel Idempotency Replay Hammer, 300-burst Auth Brute-Force Rate Limit) dan backend/tests/stress/live_stress_test.go (-tags stress untuk live HTTP full-stack).
+- Menambahkan workflow GitHub Actions .github/workflows/stress-test.yml (workflow_dispatch standard/extreme + push backend/**) dengan Postgres, Redis, RabbitMQ, Go -race detector, summary ke $GITHUB_STEP_SUMMARY, dan upload artifact.
+- Menulis laporan resmi berbasis data aktual di docs/STRESS_TEST_REPORT.md.
+- Hasil verifikasi lokal: tests/stress PASS (0 oversell, 0 double-charge, 295 rate-limited 429, 0 5xx), 7 paket kritis backend PASS, live_stress_test.go kompilasi bersih (EXIT=0).
