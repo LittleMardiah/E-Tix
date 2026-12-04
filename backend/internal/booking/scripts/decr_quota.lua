@@ -3,6 +3,10 @@
 -- ARGV[1]: quantity
 local key = KEYS[1]
 local qty = tonumber(ARGV[1])
+if not qty or qty <= 0 then
+    return -3 -- Invalid quantity
+end
+
 local current = tonumber(redis.call('GET', key) or "-1")
 
 if current == -1 then

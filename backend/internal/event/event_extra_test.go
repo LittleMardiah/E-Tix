@@ -289,16 +289,9 @@ func TestBuildEventSummary_NoSections(t *testing.T) {
 }
 
 func TestBuildEventSummary_UnparsablePriceIsSkipped(t *testing.T) {
-	// CHARACTERISATION of the defensive path: buildEventSummary seeds
-	// min/max from index 0 (i == 0), so a first section whose price does not
-	// parse leaves MinPrice empty while MaxPrice still resolves.
-	//
-	// FINDING (P9a-5, reported not fixed): the min/max seeding uses
-	// "i == 0" instead of a "have-value" flag, so an unparsable first
-	// price zeroes out MinPrice. NOT reachable in production — the schema
-	// declares sections.price NUMERIC(15,2) NOT NULL CHECK (price > 0), so
-	// every stored price parses. No production change warranted; flagged
-	// for the record only.
+	// TD-F9-09 FIXED: buildEventSummary seeds min/max from the first valid
+	// parsed price (hasValidPrice flag), so an unparsable first section price
+	// no longer zeroes out MinPrice.
 	eid := uuid.New()
 	ev := testEvent(eid)
 	sections := []Section{
@@ -308,7 +301,7 @@ func TestBuildEventSummary_UnparsablePriceIsSkipped(t *testing.T) {
 
 	sum := buildEventSummary(ev, sections)
 
-	assert.Equal(t, "", sum.MinPrice, "current behaviour: unparsable first price leaves min empty")
+	assert.Equal(t, "75000", sum.MinPrice, "TD-F9-09: first valid parsed price must seed MinPrice")
 	assert.Equal(t, "75000", sum.MaxPrice)
 	assert.Len(t, sum.Sections, 2, "unparsable prices still appear as section briefs")
 	assert.Equal(t, "not-a-price", sum.Sections[0].Price)

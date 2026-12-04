@@ -23,12 +23,14 @@ var ErrInsufficientQuota = errors.New("booking: insufficient zone quota")
 var ErrQuotaNotInitialized = errors.New("booking: zone quota not initialized")
 var ErrZoneNotFound = errors.New("booking: zone not found")
 var ErrInvalidQuantity = errors.New("booking: quantity must be positive")
+var ErrDuplicateRequest = errors.New("booking: duplicate zoned checkout in progress")
 
 type ZonedBookingRequest struct {
-	EventID  uuid.UUID `json:"event_id"`
-	ZoneName string    `json:"zone_name"`
-	Quantity int       `json:"quantity"`
-	UserID   uuid.UUID `json:"user_id"`
+	EventID        uuid.UUID `json:"event_id"`
+	ZoneName       string    `json:"zone_name"`
+	Quantity       int       `json:"quantity"`
+	UserID         uuid.UUID `json:"user_id"`
+	IdempotencyKey string    `json:"-"`
 }
 
 type ZonedBookingResponse struct {
@@ -61,7 +63,7 @@ func NewZonedService(rdb *redis.Client, conn *amqp.Connection, db *pgxpool.Pool)
 }
 
 func (s *ZonedService) CheckoutZoned(ctx context.Context, req ZonedBookingRequest) (*ZonedBookingResponse, error) {
-	if req.Quantity <= 0 {
+	if req.Quantity <= 0 || req.Quantity > MaxGroupSeats {
 		return nil, ErrInvalidQuantity
 	}
 	if req.ZoneName == "" {
@@ -71,18 +73,48 @@ func (s *ZonedService) CheckoutZoned(ctx context.Context, req ZonedBookingReques
 		return nil, errors.New("booking: event_id is required")
 	}
 
-	// Verify the zone exists BEFORE touching Redis: the Lua DECRBY is blind,
-	// so an unknown zone_name would burn quota for a section that does not
-	// exist (the INSERT below would then fail and only compensate after the
-	// fact). Matches the INSERT's (event_id, name) predicate exactly.
+	// Optional Redis-backed idempotency guard for network/tunnel retries.
+	var idemKey string
+	if req.IdempotencyKey != "" && s.rdb != nil {
+		idemKey = fmt.Sprintf("idempotency:zoned:%s:%s", req.UserID.String(), req.IdempotencyKey)
+		if cached, getErr := s.rdb.Get(ctx, idemKey).Result(); getErr == nil {
+			if cached == "PROCESSING" {
+				return nil, ErrDuplicateRequest
+			}
+			var prevResp ZonedBookingResponse
+			if uErr := json.Unmarshal([]byte(cached), &prevResp); uErr == nil && prevResp.BookingID != uuid.Nil {
+				return &prevResp, nil
+			}
+		}
+		acquired, setErr := s.rdb.SetNX(ctx, idemKey, "PROCESSING", 5*time.Minute)
+		if setErr == nil && !acquired {
+			return nil, ErrDuplicateRequest
+		}
+	}
+	clearIdempotency := func() {
+		if idemKey != "" && s.rdb != nil {
+			_, _ = s.rdb.Del(context.WithoutCancel(ctx), idemKey).Result()
+		}
+	}
+
+	// Verify the event is ON_SALE + ZONED and the zone exists BEFORE touching
+	// Redis: the Lua DECRBY is blind, so an unknown zone_name or non-zoned
+	// event would burn quota for a section that cannot be booked.
 	var zoneExists bool
 	if err := s.db.QueryRow(ctx, `
 		SELECT EXISTS (
-			SELECT 1 FROM sections WHERE event_id = $1 AND name = $2
+			SELECT 1
+			FROM sections s
+			JOIN events e ON e.id = s.event_id
+			WHERE s.event_id = $1
+			  AND s.name = $2
+			  AND e.status = 'ON_SALE'
+			  AND e.seating_mode = 'ZONED'
 		)`, req.EventID, req.ZoneName).Scan(&zoneExists); err != nil {
 		return nil, fmt.Errorf("booking: check zone existence: %w", err)
 	}
 	if !zoneExists {
+		clearIdempotency()
 		return nil, ErrZoneNotFound
 	}
 
@@ -91,17 +123,24 @@ func (s *ZonedService) CheckoutZoned(ctx context.Context, req ZonedBookingReques
 	// Atomic check + DECRBY: prevents overselling under concurrent checkout.
 	res, err := s.rdb.Eval(ctx, decrQuotaLua, []string{key}, req.Quantity).Int64()
 	if err != nil {
+		clearIdempotency()
 		return nil, fmt.Errorf("booking: decr zone quota: %w", err)
 	}
 	switch res {
+	case -3:
+		clearIdempotency()
+		return nil, ErrInvalidQuantity
 	case -2:
+		clearIdempotency()
 		return nil, ErrQuotaNotInitialized
 	case -1:
+		clearIdempotency()
 		return nil, ErrInsufficientQuota
 	}
 
 	rollbackQuota := func() {
 		_, _ = s.rdb.IncrBy(context.WithoutCancel(ctx), key, int64(req.Quantity)).Result()
+		clearIdempotency()
 	}
 
 	// Insert booking BEFORE publishing so the worker can satisfy
@@ -172,12 +211,18 @@ func (s *ZonedService) CheckoutZoned(ctx context.Context, req ZonedBookingReques
 		}
 	}
 
-	return &ZonedBookingResponse{
+	resp := &ZonedBookingResponse{
 		BookingID: bookingID,
 		EventID:   req.EventID.String(),
 		ZoneName:  req.ZoneName,
 		Quantity:  req.Quantity,
 		UserID:    req.UserID.String(),
 		Status:    "success",
-	}, nil
+	}
+	if idemKey != "" && s.rdb != nil {
+		if encoded, err := json.Marshal(resp); err == nil {
+			_, _ = s.rdb.Set(context.WithoutCancel(ctx), idemKey, encoded, 15*time.Minute).Result()
+		}
+	}
+	return resp, nil
 }

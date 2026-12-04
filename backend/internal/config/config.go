@@ -47,8 +47,9 @@ type Config struct {
 	TwilioAuthToken  string
 	SendgridAPIKey   string
 
-	FrontendURL string
-	CORSOrigins string
+	FrontendURL    string
+	CORSOrigins    string
+	TrustedProxies string
 
 	LogLevel  string
 	SentryDSN string
@@ -96,8 +97,9 @@ func Load() (*Config, error) {
 		TwilioAuthToken:  os.Getenv("TWILIO_AUTH_TOKEN"),
 		SendgridAPIKey:   os.Getenv("SENDGRID_API_KEY"),
 
-		FrontendURL: os.Getenv("FRONTEND_URL"),
-		CORSOrigins: os.Getenv("CORS_ORIGINS"),
+		FrontendURL:    os.Getenv("FRONTEND_URL"),
+		CORSOrigins:    os.Getenv("CORS_ORIGINS"),
+		TrustedProxies: os.Getenv("TRUSTED_PROXIES"),
 
 		LogLevel:  os.Getenv("LOG_LEVEL"),
 		SentryDSN: os.Getenv("SENTRY_DSN"),

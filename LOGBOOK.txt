@@ -2132,3 +2132,10 @@ Status Akhir: ✅ READY FOR PORTFOLIO & DEMO.
 [2026-10-30 08:30:34 WIB] FASE 10 Epic 4 & 5 SELESAI: Interactive Map UI & EO Layout Form berhasil dibuat. CORS PUT & RowsAffected backend telah diperbaiki. Data layout berhasil disimpan ke database.
 
 [2026-11-13 12:11:08 WIB] FASE 10 SELESAI + CI/CD GitHub Actions (Playwright E2E 7 Journeys) FULL HIJAU. Berhasil fix CVE Go 1.26.11, implementasi storageState Auth, dan Seed Data CI.
+
+---
+[2026-12-04] AUDIT & TECHNICAL DEBT RESOLUTION (TD-F0-02, TD-F4-02, TD-F4-03, TD-F9-09)
+- TD-F0-02 (FIXED): Tambah env TRUSTED_PROXIES di internal/config/config.go + wiring router.SetTrustedProxies di cmd/api/main.go (default dev []string{} aman).
+- TD-F4-03 (FIXED): Graceful shutdown di cmd/api/main.go memakai signal.NotifyContext (SIGINT/SIGTERM), sync.WaitGroup untuk 11 worker goroutines, dan *http.Server Shutdown timeout 30s.
+- TD-F4-02 (FIXED): Attempt tracking thread-safe (maxAttempts=5) di internal/worker/webhook_reconciliation.go untuk mencegah batch starvation + unit test TestRunOnce_MaxAttemptsSkipsFailingObligation.
+- TD-F9-09 (FIXED): Perbaikan seeding MinPrice/MaxPrice dengan flag hasValidPrice di internal/event/service.go + update TestBuildEventSummary_UnparsablePriceIsSkipped.

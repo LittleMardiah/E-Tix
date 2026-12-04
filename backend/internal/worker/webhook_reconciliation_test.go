@@ -268,3 +268,21 @@ func TestRunOnce_ObligationMissingExternalTxID(t *testing.T) {
 	assert.Equal(t, 0, fetcher.calls, "skip obligation without tx id")
 	assert.Len(t, recon.adminActions, 0)
 }
+
+func TestRunOnce_MaxAttemptsSkipsFailingObligation(t *testing.T) {
+	// TD-F4-02: failing obligation must be skipped after maxAttempts (5)
+	// so it never starves newer obligations in the reconciliation batch.
+	obs := []payment.PaymentObligation{pendingObligation("tx-always-fail")}
+	beginner := &fakeTxBeginner{tx: &fakeTx{}}
+	payRepo := &fakePaymentRepo{pending: obs}
+	recon := &fakeReconRepo{reconcileRows: 1}
+	fetcher := &fakeStatusFetcher{
+		errors: map[string]error{"tx-always-fail": errors.New("gateway timeout")},
+	}
+	w := NewWebhookReconciliationWorker(beginner, payRepo, recon, fetcher, uuid.New(), zap.NewNop())
+
+	for i := 0; i < 7; i++ {
+		require.NoError(t, w.RunOnce(context.Background()))
+	}
+	assert.Equal(t, 5, fetcher.calls, "fetcher must stop retrying after maxAttempts=5")
+}

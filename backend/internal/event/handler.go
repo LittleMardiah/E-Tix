@@ -140,12 +140,42 @@ func (h *EventHandler) UpdateLayout(c *gin.Context) {
 		writeError(c, http.StatusBadRequest, "INVALID_REQUEST", "invalid event id")
 		return
 	}
+	if userIDStr := c.GetString("user_id"); userIDStr != "" {
+		userID, parseErr := uuid.Parse(userIDStr)
+		if parseErr != nil {
+			writeError(c, http.StatusUnauthorized, "UNAUTHORIZED", "invalid session")
+			return
+		}
+		if c.GetString("role") != "admin" {
+			ownerID, ownerErr := h.svc.GetOrganizerID(c.Request.Context(), id)
+			if ownerErr != nil {
+				if errors.Is(ownerErr, ErrEventNotFound) {
+					writeError(c, http.StatusNotFound, "NOT_FOUND", "event not found")
+					return
+				}
+				writeError(c, http.StatusInternalServerError, "INTERNAL_ERROR", "internal server error")
+				return
+			}
+			if ownerID != userID {
+				writeError(c, http.StatusForbidden, "FORBIDDEN", "not the organizer of this event")
+				return
+			}
+		}
+	}
 	var req UpdateLayoutRequest
 	if err := c.ShouldBindJSON(&req); err != nil {
 		writeError(c, http.StatusBadRequest, "INVALID_REQUEST", "invalid request body")
 		return
 	}
 	if err := h.svc.UpdateLayout(c.Request.Context(), id, req); err != nil {
+		if errors.Is(err, ErrInvalidEventInput) {
+			writeError(c, http.StatusBadRequest, "INVALID_REQUEST", err.Error())
+			return
+		}
+		if errors.Is(err, ErrEventNotFound) {
+			writeError(c, http.StatusNotFound, "NOT_FOUND", "event not found")
+			return
+		}
 		writeError(c, http.StatusInternalServerError, "INTERNAL_ERROR", "internal server error")
 		return
 	}

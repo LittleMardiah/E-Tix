@@ -35,6 +35,7 @@ func (h *ZonedHandler) CheckoutZoned(c *gin.Context) {
 	if userID != uuid.Nil {
 		req.UserID = userID
 	}
+	req.IdempotencyKey = c.GetHeader("X-Idempotency-Key")
 	if req.EventID == uuid.Nil {
 		writeError(c, http.StatusBadRequest, "INVALID_REQUEST", "invalid event_id")
 		return
@@ -57,6 +58,8 @@ func (h *ZonedHandler) CheckoutZoned(c *gin.Context) {
 		switch {
 		case errors.Is(err, ErrInsufficientQuota):
 			writeError(c, http.StatusConflict, "CONFLICT", "Kuota Habis")
+		case errors.Is(err, ErrDuplicateRequest):
+			writeError(c, http.StatusConflict, "CONFLICT", "Permintaan sedang diproses, mohon tunggu sebentar")
 		case errors.Is(err, ErrQuotaNotInitialized):
 			writeError(c, http.StatusConflict, "CONFLICT", "zone quota not initialized")
 		case errors.Is(err, ErrZoneNotFound):

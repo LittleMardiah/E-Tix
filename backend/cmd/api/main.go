@@ -2,11 +2,15 @@ package main
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net/http"
 	"os"
+	"os/signal"
 	"strconv"
 	"strings"
+	"sync"
+	"syscall"
 	"time"
 
 	"github.com/gin-gonic/gin"
@@ -91,7 +95,8 @@ func main() {
 	// Activate global zap logger so zap.L() works across the codebase.
 	zap.ReplaceGlobals(logger)
 
-	ctx := context.Background()
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
 
 	dbMaxConns := 0
 	if v := cfg.DBMaxConnections; v != "" {
@@ -269,11 +274,12 @@ func main() {
 	}
 
 	router := gin.New()
-	// H2 FIX: gin default trusts ALL proxies (0.0.0.0/0) → c.ClientIP() can be
-	// spoofed via X-Forwarded-For, breaking per-IP rate limits (auth login 5/min).
-	// Empty list = trust no proxy = use direct RemoteAddr. Production proxy
-	// configuration deferred to TD-F0-02 (TRUSTED_PROXIES env).
-	if err := router.SetTrustedProxies([]string{}); err != nil {
+	// H2 FIX + TD-F0-02: gin default trusts ALL proxies (0.0.0.0/0) → c.ClientIP()
+	// can be spoofed via X-Forwarded-For, breaking per-IP rate limits.
+	// TRUSTED_PROXIES (comma-separated CIDRs/IPs) enables production proxies
+	// (e.g. Cloudflare/Render); empty list = trust no proxy (safe default).
+	trustedProxies := parseOrigins(cfg.TrustedProxies)
+	if err := router.SetTrustedProxies(trustedProxies); err != nil {
 		logger.Warn("failed to set trusted proxies", zap.Error(err))
 	}
 	router.Use(middleware.RecoveryMiddleware(logger))
@@ -503,76 +509,78 @@ func main() {
 	}
 
 	addr := ":" + port
-	go func() {
-		if err := fanWorker.Run(context.Background()); err != nil {
-			logger.Error("fan worker stopped", zap.Error(err))
-		}
-	}()
-	go func() {
-		if err := bookingExpiryWorker.Run(context.Background()); err != nil {
-			logger.Error("booking expiry worker stopped", zap.Error(err))
-		}
-	}()
-	go func() {
-		if err := reconciliationWorker.Run(context.Background()); err != nil {
-			logger.Error("reconciliation worker stopped", zap.Error(err))
-		}
-	}()
-	go func() {
-		if err := ticketNotifyWorker.Run(context.Background()); err != nil {
-			logger.Error("ticket notify worker stopped", zap.Error(err))
-		}
-	}()
-	go func() {
-		if err := qrRegenWorker.Run(context.Background()); err != nil {
-			logger.Error("qr regen worker stopped", zap.Error(err))
-		}
-	}()
-	go func() {
-		if err := feedbackWorker.Run(context.Background()); err != nil {
-			logger.Error("feedback loop worker stopped", zap.Error(err))
-		}
-	}()
+
+	// TD-F4-03: Graceful shutdown — every worker runs under the signal-bound ctx
+	// and is tracked in workerWG so SIGINT/SIGTERM drains in-flight work cleanly.
+	var workerWG sync.WaitGroup
+	startWorker := func(name string, run func(context.Context) error) {
+		workerWG.Add(1)
+		go func() {
+			defer workerWG.Done()
+			if err := run(ctx); err != nil && !errors.Is(err, context.Canceled) {
+				logger.Error(name+" stopped", zap.Error(err))
+			}
+		}()
+	}
+
+	startWorker("fan worker", fanWorker.Run)
+	startWorker("booking expiry worker", bookingExpiryWorker.Run)
+	startWorker("reconciliation worker", reconciliationWorker.Run)
+	startWorker("ticket notify worker", ticketNotifyWorker.Run)
+	startWorker("qr regen worker", qrRegenWorker.Run)
+	startWorker("feedback loop worker", feedbackWorker.Run)
 	// FASE 9 P9a-7 TD-F8-01: bulk cancel worker is a real MQ consumer now
 	// (admin BulkCancel publishes to the "admin_bulk_cancel" queue).
-	go func() {
-		if err := bulkCancelWorker.Run(ctx); err != nil {
-			logger.Error("bulk cancel worker stopped", zap.Error(err))
-		}
-	}()
+	startWorker("bulk cancel worker", bulkCancelWorker.Run)
 	// FASE 10 Epic 3: Zoned batch worker (pgx.CopyFrom).
-	go func() {
-		if err := zonedBatchWorker.Run(ctx); err != nil {
-			logger.Error("zoned batch worker stopped", zap.Error(err))
-		}
-	}()
+	startWorker("zoned batch worker", zonedBatchWorker.Run)
 	// P9a-12 TD-F9-17: DB queue sync worker (drains the parked seat locks).
-	go func() {
-		if err := dbQueueSyncWorker.Run(ctx); err != nil {
-			logger.Error("db queue sync worker stopped", zap.Error(err))
-		}
-	}()
+	startWorker("db queue sync worker", dbQueueSyncWorker.Run)
 
 	// FASE 7 P4a: resale workers
 	resaleExpiryWorker := worker.NewResaleExpiryWorker(pgPool, resaleRepo, logger)
 	payoutWorker := worker.NewPayoutWorker(pgPool, resaleRepo, paymentGateway, logger, cfg, mq)
+	startWorker("resale expiry worker", resaleExpiryWorker.Run)
+	startWorker("payout worker", payoutWorker.Run)
 
+	srv := &http.Server{
+		Addr:              addr,
+		Handler:           router,
+		ReadHeaderTimeout: 10 * time.Second,
+	}
+
+	serverErrCh := make(chan error, 1)
 	go func() {
-		if err := resaleExpiryWorker.Run(ctx); err != nil {
-			logger.Error("resale expiry worker stopped", zap.Error(err))
+		logger.Info("starting server",
+			zap.String("environment", cfg.Environment),
+			zap.String("addr", addr),
+		)
+		if err := srv.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
+			serverErrCh <- err
 		}
 	}()
-	go func() {
-		if err := payoutWorker.Run(ctx); err != nil {
-			logger.Error("payout worker stopped", zap.Error(err))
-		}
-	}()
 
-	logger.Info("starting server",
-		zap.String("environment", cfg.Environment),
-		zap.String("addr", addr),
-	)
-	if err := router.Run(addr); err != nil {
-		logger.Fatal("server failed to start", zap.Error(err))
+	select {
+	case srvErr := <-serverErrCh:
+		stop()
+		logger.Fatal("server failed to start", zap.Error(srvErr))
+	case <-ctx.Done():
+		logger.Info("shutdown signal received; draining server and workers")
+		shutdownCtx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+		defer cancel()
+		if err := srv.Shutdown(shutdownCtx); err != nil {
+			logger.Error("http server shutdown error", zap.Error(err))
+		}
+		done := make(chan struct{})
+		go func() {
+			workerWG.Wait()
+			close(done)
+		}()
+		select {
+		case <-done:
+			logger.Info("all workers stopped cleanly")
+		case <-shutdownCtx.Done():
+			logger.Warn("worker drain timed out after 30s")
+		}
 	}
 }

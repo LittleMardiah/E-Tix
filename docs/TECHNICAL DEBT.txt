@@ -223,7 +223,7 @@ Referensi: ROADMAP FASE 3.txt §4 E9-S2-T27, docs/AUDIT FASE 3.md §2 E9.
 
 ID: TD-F4-02
 Tanggal: 2026-10-15
-Status: ⏸️ DEFERRED
+Status: ✅ FIXED (2026-12-04)
 Prioritas: MEDIUM
 Deskripsi: Batch starvation di WebhookReconciliationWorker. Query
   `ListPendingOlderThan` pakai ORDER BY created_at ASC LIMIT 100 tanpa
@@ -231,25 +231,25 @@ Deskripsi: Batch starvation di WebhookReconciliationWorker. Query
   timeout, gateway down) tetap di kepala batch setiap cycle → obligation
   baru tidak pernah tersentuh.
 Root Cause: Tidak ada retry-count tracking + tidak ada dead-letter.
-Rencana Fix: Tambah kolom `reconcile_attempts INTEGER DEFAULT 0` di
-  payment_obligations, atau tabel `reconciliation_dead_letter`. Worker
-  increment attempts; obligation dengan attempts >= 5 di-skip.
-  Trigger resolve: saat pertama kali worker fail > 3 cycle berturut-turut
-  di staging atau produksi.
+Fix (2026-12-04): Ditambahkan thread-safe attempt tracking (`maxAttempts = 5`,
+  `attempts map[uuid.UUID]int` + `sync.Mutex`) di `internal/worker/webhook_reconciliation.go`.
+  Obligation yang gagal `>= 5` kali di-skip dengan warning log terstruktur
+  sehingga tidak memblokir batch; counter dibersihkan saat rekonsiliasi berhasil.
 Referensi: docs/AUDIT FASE 4.md §4, opencode review 2026-10-15.
 
 ID: TD-F4-03
 Tanggal: 2026-10-15
-Status: ⏸️ DEFERRED
+Status: ✅ FIXED (2026-12-04)
 Prioritas: MEDIUM
 Deskripsi: Graceful shutdown untuk worker goroutines. Saat ini 3 worker
   (fanScore, bookingExpiry, reconciliation) dijalankan dengan
   `context.Background()` di main.go. Tidak ada signal handler (SIGTERM /
   SIGINT) → worker mid-tx mati saat Render restart.
 Root Cause: Wiring pakai hardcoded context.Background(), bukan root ctx.
-Rencana Fix: signal.NotifyContext(context.Background(), os.Interrupt,
-  syscall.SIGTERM) → pass ke semua worker.Run(ctx). Drain dengan 30s timeout
-  sebelum router shutdown.
+Fix (2026-12-04): Di `cmd/api/main.go`, root context memakai
+  `signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)`,
+  seluruh 11 worker dijalankan di bawah `ctx` & `sync.WaitGroup`, dan HTTP server
+  memakai `*http.Server` dengan `Shutdown` + drain timeout 30 detik.
 Referensi: docs/AUDIT FASE 4.md §4, opencode review 2026-10-15.
 
 
@@ -399,7 +399,7 @@ Verified: go build/vet clean; middleware tests pass.
 
 ID: TD-F0-02
 Tanggal: 2026-10-16
-Status: ⏸️ DEFERRED
+Status: ✅ FIXED (2026-12-04)
 Prioritas: MEDIUM
 Deskripsi: SetTrustedProxies([]string{}) = trust NONE. Di production
   (Render.com + Cloudflare), ClientIP() akan return IP Cloudflare, bukan IP
@@ -407,9 +407,9 @@ Deskripsi: SetTrustedProxies([]string{}) = trust NONE. Di production
   Saat ini aman (fix H2), tapi butuh env TRUSTED_PROXIES untuk prod.
 Root Cause: Production proxy IP range belum di-set (deferred sampai cloud
   provisioning FASE 7).
-Rencana Fix: Env TRUSTED_PROXIES (comma-separated) + parse di config.go +
-  SetTrustedProxies(parsed) di main.go. Default dev = empty (safe).
-Trigger: FASE 7 (staging deploy) atau saat flash sale pertama.
+Fix (2026-12-04): Menambahkan env `TRUSTED_PROXIES` (comma-separated) di
+  `internal/config/config.go` dan wiring `router.SetTrustedProxies(parseOrigins(cfg.TrustedProxies))`
+  di `cmd/api/main.go`. Default dev saat env kosong tetap `[]string{}` (aman).
 Referensi: docs/AUDIT TOTAL FASE 0-4, opencode review 2026-10-16.
 
 ID: TD-F0-03
@@ -1181,21 +1181,15 @@ Referensi: Coverage strategy 2026-10-21 (my honest analysis §6).
 
 ID: TD-F9-09
 Tanggal: 2026-10-22
-Status: ⏸️ DEFERRED
+Status: ✅ FIXED (2026-12-04)
 Prioritas: LOW
 Deskripsi: Event min-price seeding bug — buildEventSummary seeds min/max from
-  i == 0 so an unparsable first section price zeroes MinPrice (aggregate
-  calculation below would be skipped if seeded wrong). Unreachable in
-  production because sections.price NUMERIC(15,2) NOT NULL CHECK (price > 0)
-  prevents unparsable/negative prices entering DB. Characterization test
-  TestBuildEventSummary_UnparsablePriceIsSkipped added (asserts current buggy
-  behavior). Fixing would change aggregation semantics — needs design decision.
+  i == 0 so an unparsable first section price zeroes MinPrice.
 Root Cause: Defensive fallback loop seeds from first element regardless of
   parse validity; intended to seed from first valid parsed price.
-Rencana Fix: Post-demo — refactor seed loop to track "first valid parsed"
-  explicitly. Requires API semantics review (does min_price=0 mean
-  "unavailable" or "no sections"?).
-Trigger: FASE 9 P9a-7 (event pkg polish) OR FASE 9.5 (post-demo).
+Fix (2026-12-04): Refactored `buildEventSummary` di `internal/event/service.go`
+  menggunakan flag `hasValidPrice` eksplisit agar harga valid pertama men-seed
+  min/max dengan benar; `TestBuildEventSummary_UnparsablePriceIsSkipped` diperbarui.
 Referensi: P9a-5 OpenCode log 2026-10-22, event/summary_test.
 
 ---

@@ -245,12 +245,82 @@ func (s *EventService) UpdateLayoutImageURL(ctx context.Context, id uuid.UUID, l
 	return s.repo.UpdateLayoutImageURL(ctx, id, layoutImageURL)
 }
 
-func (s *EventService) UpdateLayout(ctx context.Context, id uuid.UUID, req UpdateLayoutRequest) error {
-	zones := []byte(req.LayoutZones)
-	if req.LayoutZones == "" {
-		zones = nil
+const (
+	maxLayoutZonesBytes = 512 * 1024 // 512 KiB guard against JSONB bloat/DoS
+	maxLayoutDimension  = 16000
+)
+
+type layoutZoneRect struct {
+	X      float64 `json:"x"`
+	Y      float64 `json:"y"`
+	Width  float64 `json:"width"`
+	Height float64 `json:"height"`
+}
+
+type layoutZonePayload struct {
+	Name                string          `json:"name"`
+	Price               float64         `json:"price"`
+	Quota               int             `json:"quota"`
+	TotalCapacity       *int            `json:"total_capacity,omitempty"`
+	StageDistanceMeters *float64        `json:"stage_distance_meters,omitempty"`
+	Shape               string          `json:"shape,omitempty"`
+	PolygonPoints       string          `json:"polygon_points,omitempty"`
+	Rect                *layoutZoneRect `json:"rect,omitempty"`
+}
+
+func validateLayoutZonesJSON(raw string) ([]byte, error) {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		return nil, nil
 	}
-	return s.repo.UpdateEventLayout(ctx, id, req.LayoutImageURL, req.LayoutImageWidth, req.LayoutImageHeight, req.SeatingMode, zones)
+	if len(trimmed) > maxLayoutZonesBytes {
+		return nil, invalidInput("layout_zones payload exceeds 512 KiB limit")
+	}
+	var parsed []layoutZonePayload
+	if err := json.Unmarshal([]byte(trimmed), &parsed); err != nil {
+		return nil, invalidInput("layout_zones must be a valid JSON array")
+	}
+	for i, z := range parsed {
+		if strings.TrimSpace(z.Name) == "" {
+			return nil, invalidInput(fmt.Sprintf("zone[%d]: name is required", i))
+		}
+		if z.Price < 0 {
+			return nil, invalidInput(fmt.Sprintf("zone[%d]: price must be >= 0", i))
+		}
+		if z.Quota < 0 {
+			return nil, invalidInput(fmt.Sprintf("zone[%d]: quota must be >= 0", i))
+		}
+		if z.TotalCapacity != nil && *z.TotalCapacity <= 0 {
+			return nil, invalidInput(fmt.Sprintf("zone[%d]: total_capacity must be > 0", i))
+		}
+		if z.StageDistanceMeters != nil && *z.StageDistanceMeters < 0 {
+			return nil, invalidInput(fmt.Sprintf("zone[%d]: stage_distance_meters must be >= 0", i))
+		}
+		hasValidRect := z.Rect != nil && z.Rect.Width > 0 && z.Rect.Height > 0
+		hasValidPoly := len(strings.Fields(strings.TrimSpace(z.PolygonPoints))) >= 3
+		if !hasValidRect && !hasValidPoly {
+			return nil, invalidInput(fmt.Sprintf("zone[%d]: valid polygon_points (>= 3 vertices) or rect is required", i))
+		}
+	}
+	return []byte(trimmed), nil
+}
+
+func (s *EventService) UpdateLayout(ctx context.Context, id uuid.UUID, req UpdateLayoutRequest) error {
+	mode := strings.ToUpper(strings.TrimSpace(req.SeatingMode))
+	if mode != "ZONED" && mode != "ASSIGNED" {
+		return invalidInput("seating_mode must be ZONED or ASSIGNED")
+	}
+	if req.LayoutImageWidth < 0 || req.LayoutImageWidth > maxLayoutDimension {
+		return invalidInput("layout_image_width must be between 0 and 16000")
+	}
+	if req.LayoutImageHeight < 0 || req.LayoutImageHeight > maxLayoutDimension {
+		return invalidInput("layout_image_height must be between 0 and 16000")
+	}
+	zones, err := validateLayoutZonesJSON(req.LayoutZones)
+	if err != nil {
+		return err
+	}
+	return s.repo.UpdateEventLayout(ctx, id, strings.TrimSpace(req.LayoutImageURL), req.LayoutImageWidth, req.LayoutImageHeight, mode, zones)
 }
 func buildEventSummary(ev Event, sections []Section) EventSummary {
 	briefs := make([]SectionBrief, 0, len(sections))
@@ -259,7 +329,8 @@ func buildEventSummary(ev Event, sections []Section) EventSummary {
 	var minRaw, maxRaw string
 	minVal := 0.0
 	maxVal := 0.0
-	for i, sec := range sections {
+	hasValidPrice := false
+	for _, sec := range sections {
 		briefs = append(briefs, SectionBrief{
 			SectionID: sec.ID.String(),
 			Name:      sec.Name,
@@ -268,14 +339,15 @@ func buildEventSummary(ev Event, sections []Section) EventSummary {
 		totalTickets += sec.TotalSeats
 		ticketsAvailable += sec.AvailableSeats
 		if p, err := strconv.ParseFloat(sec.Price, 64); err == nil {
-			if i == 0 || p < minVal {
+			if !hasValidPrice || p < minVal {
 				minVal = p
 				minRaw = sec.Price
 			}
-			if i == 0 || p > maxVal {
+			if !hasValidPrice || p > maxVal {
 				maxVal = p
 				maxRaw = sec.Price
 			}
+			hasValidPrice = true
 		}
 	}
 	return EventSummary{

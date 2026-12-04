@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/google/uuid"
@@ -40,9 +41,13 @@ type WebhookReconciliationWorker struct {
 	systemUser uuid.UUID
 	logger     *zap.Logger
 
-	interval  time.Duration
-	threshold time.Duration
-	batchSize int
+	interval    time.Duration
+	threshold   time.Duration
+	batchSize   int
+	maxAttempts int
+
+	mu       sync.Mutex
+	attempts map[uuid.UUID]int
 }
 
 // NewWebhookReconciliationWorker wires the worker with sensible defaults.
@@ -55,15 +60,17 @@ func NewWebhookReconciliationWorker(
 	logger *zap.Logger,
 ) *WebhookReconciliationWorker {
 	return &WebhookReconciliationWorker{
-		db:         db,
-		repo:       repo,
-		recon:      recon,
-		fetcher:    fetcher,
-		systemUser: systemUser,
-		logger:     logger,
-		interval:   10 * time.Minute,
-		threshold:  10 * time.Minute,
-		batchSize:  100,
+		db:          db,
+		repo:        repo,
+		recon:       recon,
+		fetcher:     fetcher,
+		systemUser:  systemUser,
+		logger:      logger,
+		interval:    10 * time.Minute,
+		threshold:   10 * time.Minute,
+		batchSize:   100,
+		maxAttempts: 5,
+		attempts:    make(map[uuid.UUID]int),
 	}
 }
 
@@ -96,10 +103,21 @@ func (w *WebhookReconciliationWorker) RunOnce(ctx context.Context) error {
 
 	w.logger.Info("reconciliation cycle", zap.Int("pending_count", len(pending)))
 
+	maxAttempts := w.maxAttempts
+	if maxAttempts <= 0 {
+		maxAttempts = 5
+	}
+
 	for _, o := range pending {
 		if o.ExternalTransactionID == nil || *o.ExternalTransactionID == "" {
 			w.logger.Warn("reconciliation: obligation missing external_transaction_id",
 				zap.String("obligation_id", o.ID.String()))
+			continue
+		}
+		if w.getAttempts(o.ID) >= maxAttempts {
+			w.logger.Warn("reconciliation: max attempts reached, skipping to prevent batch starvation",
+				zap.String("obligation_id", o.ID.String()),
+				zap.Int("max_attempts", maxAttempts))
 			continue
 		}
 		if err := w.reconcileOne(ctx, &o); err != nil {
@@ -108,13 +126,42 @@ func (w *WebhookReconciliationWorker) RunOnce(ctx context.Context) error {
 					zap.String("obligation_id", o.ID.String()))
 				continue
 			}
+			attempts := w.incAttempts(o.ID)
 			w.logger.Error("reconciliation: obligation failed",
 				zap.String("obligation_id", o.ID.String()),
+				zap.Int("attempt", attempts),
 				zap.Error(err))
 			// Continue — one failure does not stop the batch.
+			continue
 		}
+		w.clearAttempts(o.ID)
 	}
 	return nil
+}
+
+func (w *WebhookReconciliationWorker) getAttempts(id uuid.UUID) int {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	if w.attempts == nil {
+		return 0
+	}
+	return w.attempts[id]
+}
+
+func (w *WebhookReconciliationWorker) incAttempts(id uuid.UUID) int {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	if w.attempts == nil {
+		w.attempts = make(map[uuid.UUID]int)
+	}
+	w.attempts[id]++
+	return w.attempts[id]
+}
+
+func (w *WebhookReconciliationWorker) clearAttempts(id uuid.UUID) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	delete(w.attempts, id)
 }
 
 func (w *WebhookReconciliationWorker) reconcileOne(ctx context.Context, o *payment.PaymentObligation) error {
