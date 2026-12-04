@@ -2157,3 +2157,8 @@ Status Akhir: ✅ READY FOR PORTFOLIO & DEMO.
 [2026-12-04] APOCALYPSE CAPACITY PROFILE & TUNING
 - Menambahkan profil `apocalypse` di .github/workflows/stress-test.yml (timeout 45m) dan backend/tests/stress/live_stress_test.go (3x1000 multi-wave catalog flood, 1000 live seat war, 600 auth spike, MaxIdleConns 1500, timeout 30s).
 - Menambahkan TestApocalypse_HeavyMultiWaveQuotaContention (2x1000 workers vs kuota 50 -> 50 winners, 0 oversell, rps=3263.1, p99=298.83ms) dan menulis laporan kapasitas di docs/CAPACITY_AND_APOCALYPSE_REPORT.md.
+
+---
+[2026-12-04] FRONTEND MODEL 16 BOX OFFICE, FULL I18N (ID/EN) & SMOOTH TRANSITIONS
+- Menambahkan kamus i18n penuh frontend/lib/i18n/translations.ts (ID & EN reaktif untuk seluruh teks, label, placeholder, status tiket, modal, dan 5 Q&A).
+- Membangun frontend/components/landing/Model16BoxOffice.tsx & menghubungkannya di frontend/app/page.tsx: estetika Model 16 (Obsidian #09090C + Champagne Gold #D4AF7A), poster + Lightbox, pemilihan maks. 4 kursi dengan hold timer 3 menit & simulasi bentrok/expired, modal Auth (Login/Register/Lupa Password + 2 akun demo cepat), Midtrans Sandbox modal (Settled/Pending/Cancel), Tiket Saya + Mode Gate Pass (QR + PIN cadangan), serta transisi smooth cubic-bezier pada Q&A accordion & seluruh modal.
