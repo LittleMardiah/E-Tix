@@ -2146,3 +2146,9 @@ Status Akhir: ✅ READY FOR PORTFOLIO & DEMO.
 - Menambahkan workflow GitHub Actions .github/workflows/stress-test.yml (workflow_dispatch standard/extreme + push backend/**) dengan Postgres, Redis, RabbitMQ, Go -race detector, summary ke $GITHUB_STEP_SUMMARY, dan upload artifact.
 - Menulis laporan resmi berbasis data aktual di docs/STRESS_TEST_REPORT.md.
 - Hasil verifikasi lokal: tests/stress PASS (0 oversell, 0 double-charge, 295 rate-limited 429, 0 5xx), 7 paket kritis backend PASS, live_stress_test.go kompilasi bersih (EXIT=0).
+
+---
+[2026-12-04] ADVERSARIAL SECURITY & BRUTAL LOAD HARDENING
+- Temuan & Fix: Menambahkan global http.MaxBytesReader (1 MiB JSON, 6 MiB multipart) di backend/cmd/api/main.go untuk mencegah OOM dari payload oversized.
+- Menambahkan backend/tests/stress/adversarial_security_test.go (1,000-worker brutal flood, 200-req Auth/RBAC/token tampering, 7-vektor malformed/oversized/injection fuzzing) dan memperluas live_stress_test.go + .github/workflows/stress-test.yml dengan profil `brutal` + live RBAC & webhook forgery tests.
+- Menulis docs/ADVERSARIAL_REDTEAM_REPORT.md; verifikasi lokal BUILD_EXIT=0, VET_EXIT=0, STRESS_EXIT=0, LIVE_COMPILE_EXIT=0.

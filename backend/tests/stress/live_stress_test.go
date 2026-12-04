@@ -42,10 +42,14 @@ func stressBaseURL() string {
 }
 
 func stressProfile() string {
-	if strings.EqualFold(strings.TrimSpace(os.Getenv("STRESS_PROFILE")), "extreme") {
+	switch strings.ToLower(strings.TrimSpace(os.Getenv("STRESS_PROFILE"))) {
+	case "brutal":
+		return "brutal"
+	case "extreme":
 		return "extreme"
+	default:
+		return "standard"
 	}
-	return "standard"
 }
 
 func loginSeedUser(t *testing.T, client *http.Client, baseURL, email, password string) string {
@@ -96,10 +100,15 @@ func TestLiveStress_FullSuite(t *testing.T) {
 	readConcurrency := 200
 	seatWarConcurrency := 200
 	bruteForceCount := 150
-	if profile == "extreme" {
+	switch profile {
+	case "extreme":
 		readConcurrency = 500
 		seatWarConcurrency = 400
 		bruteForceCount = 300
+	case "brutal":
+		readConcurrency = 1000
+		seatWarConcurrency = 600
+		bruteForceCount = 400
 	}
 
 	transport := &http.Transport{
@@ -403,6 +412,159 @@ func TestLiveStress_FullSuite(t *testing.T) {
 			sum.Total, sum.RPS, sum.P50, sum.P95, sum.P99, sum.Status429, sum.StatusOth, sum.Status5xx)
 		require.Zero(t, sum.Status2xx, "invalid password must never return 2xx")
 		require.Greater(t, sum.Status429, int64(0), "rate limiter must trigger 429 under spike")
+		require.Zero(t, sum.Status5xx)
+	})
+
+	// -------------------------------------------------------------------------
+	// 5. Live RBAC & Unauthorized Privilege Escalation Hammer
+	// -------------------------------------------------------------------------
+	t.Run("5_LiveRBACAndUnauthHammer", func(t *testing.T) {
+		const attempts = 100
+		var s2xx, s409, s429, s5xx, sOth atomic.Int64
+		latencies := make([]time.Duration, attempts)
+		gate := make(chan struct{})
+		var wg sync.WaitGroup
+		wg.Add(attempts)
+
+		for i := 0; i < attempts; i++ {
+			go func(idx int) {
+				defer wg.Done()
+				<-gate
+				req, err := http.NewRequest(http.MethodGet, baseURL+"/admin/stats", nil)
+				if err != nil {
+					s5xx.Add(1)
+					return
+				}
+				if idx%2 == 0 {
+					// Non-admin (event_organizer) token attempting /admin/stats
+					req.Header.Set("Authorization", "Bearer "+accessToken)
+				}
+				t0 := time.Now()
+				resp, err := client.Do(req)
+				latencies[idx] = time.Since(t0)
+				if err != nil {
+					s5xx.Add(1)
+					return
+				}
+				_, _ = io.Copy(io.Discard, resp.Body)
+				_ = resp.Body.Close()
+				switch {
+				case resp.StatusCode >= 200 && resp.StatusCode < 300:
+					s2xx.Add(1)
+				case resp.StatusCode == http.StatusConflict:
+					s409.Add(1)
+				case resp.StatusCode == http.StatusTooManyRequests:
+					s429.Add(1)
+				case resp.StatusCode >= 500:
+					s5xx.Add(1)
+				default:
+					sOth.Add(1)
+				}
+			}(i)
+		}
+
+		start := time.Now()
+		close(gate)
+		wg.Wait()
+		stats := computeStats(latencies, time.Since(start))
+
+		sum := scenarioSummary{
+			Name:      "Live RBAC & Unauth Hammer (/admin/stats)",
+			Total:     stats.Total,
+			RPS:       stats.RPS,
+			P50:       stats.P50,
+			P95:       stats.P95,
+			P99:       stats.P99,
+			Status2xx: s2xx.Load(),
+			Status409: s409.Load(),
+			Status429: s429.Load(),
+			Status5xx: s5xx.Load(),
+			StatusOth: sOth.Load(),
+			Notes:     "0 2xx & 0 5xx (all 401/403)",
+		}
+		appendSummaryMarkdown(sum)
+		require.Zero(t, sum.Status2xx, "non-admin / unauth must never access /admin/stats")
+		require.Zero(t, sum.Status5xx)
+	})
+
+	// -------------------------------------------------------------------------
+	// 6. Live Webhook Signature Forgery & Malformed Payload Fuzz
+	// -------------------------------------------------------------------------
+	t.Run("6_LiveWebhookForgeryAndMalformed", func(t *testing.T) {
+		const attempts = 60
+		var s2xx, s409, s429, s5xx, sOth atomic.Int64
+		latencies := make([]time.Duration, attempts)
+		gate := make(chan struct{})
+		var wg sync.WaitGroup
+		wg.Add(attempts)
+
+		forgedWebhook := []byte(`{"order_id":"forged-order","transaction_status":"settlement","signature_key":"deadbeef"}`)
+		malformedZoned := []byte(`{"event_id":"not-a-uuid","quantity":-5`)
+
+		for i := 0; i < attempts; i++ {
+			go func(idx int) {
+				defer wg.Done()
+				<-gate
+				var req *http.Request
+				var err error
+				if idx%2 == 0 {
+					req, err = http.NewRequest(http.MethodPost, baseURL+"/webhook/payment", bytes.NewReader(forgedWebhook))
+				} else {
+					req, err = http.NewRequest(http.MethodPost, baseURL+"/bookings/zoned", bytes.NewReader(malformedZoned))
+					if err == nil {
+						req.Header.Set("Authorization", "Bearer "+accessToken)
+					}
+				}
+				if err != nil {
+					s5xx.Add(1)
+					return
+				}
+				req.Header.Set("Content-Type", "application/json")
+				t0 := time.Now()
+				resp, err := client.Do(req)
+				latencies[idx] = time.Since(t0)
+				if err != nil {
+					s5xx.Add(1)
+					return
+				}
+				_, _ = io.Copy(io.Discard, resp.Body)
+				_ = resp.Body.Close()
+				switch {
+				case resp.StatusCode >= 200 && resp.StatusCode < 300:
+					s2xx.Add(1)
+				case resp.StatusCode == http.StatusConflict:
+					s409.Add(1)
+				case resp.StatusCode == http.StatusTooManyRequests:
+					s429.Add(1)
+				case resp.StatusCode >= 500:
+					s5xx.Add(1)
+				default:
+					sOth.Add(1)
+				}
+			}(i)
+		}
+
+		start := time.Now()
+		close(gate)
+		wg.Wait()
+		stats := computeStats(latencies, time.Since(start))
+
+		sum := scenarioSummary{
+			Name:      "Live Webhook Forgery & Malformed Fuzz",
+			Total:     stats.Total,
+			RPS:       stats.RPS,
+			P50:       stats.P50,
+			P95:       stats.P95,
+			P99:       stats.P99,
+			Status2xx: s2xx.Load(),
+			Status409: s409.Load(),
+			Status429: s429.Load(),
+			Status5xx: s5xx.Load(),
+			StatusOth: sOth.Load(),
+			Notes:     "0 2xx & 0 5xx (rejected 4xx)",
+		}
+		appendSummaryMarkdown(sum)
+		require.Zero(t, sum.Status2xx, "forged webhook / malformed payload must never return 2xx")
 		require.Zero(t, sum.Status5xx)
 	})
 }

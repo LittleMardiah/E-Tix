@@ -286,6 +286,17 @@ func main() {
 	router.Use(middleware.LoggerMiddleware(logger))
 	router.Use(middleware.CORSMiddleware(parseOrigins(cfg.CORSOrigins), logger))
 	router.Use(middleware.PrometheusMiddleware())
+	// Global request body size guard (1 MiB for JSON/standard requests, 6 MiB for
+	// multipart uploads like /upload-map which enforces <= 5 MiB). Prevents OOM
+	// from oversized adversarial payloads before JSON binding.
+	router.Use(func(c *gin.Context) {
+		limit := int64(1 << 20) // 1 MiB
+		if strings.HasPrefix(c.GetHeader("Content-Type"), "multipart/form-data") {
+			limit = 6 << 20 // 6 MiB
+		}
+		c.Request.Body = http.MaxBytesReader(c.Writer, c.Request.Body, limit)
+		c.Next()
+	})
 
 	router.POST("/auth/register", auth.RateLimitMiddlewareScoped(rdb, 10, time.Hour, auth.RateLimitScopeIP), authHandler.Register)
 	router.POST("/auth/login", auth.RateLimitMiddlewareScoped(rdb, 5, time.Minute, auth.RateLimitScopeIP), authHandler.Login)
