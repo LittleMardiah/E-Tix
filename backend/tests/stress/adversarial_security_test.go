@@ -227,3 +227,68 @@ func TestAdversarial_MalformedOversizedAndInjectionFuzz(t *testing.T) {
 		})
 	}
 }
+
+// TestApocalypse_HeavyMultiWaveQuotaContention blasts 2,000 concurrent workers
+// across 2 back-to-back waves against decr_quota.lua (quota=50) to measure
+// tail-latency saturation and verify 0 oversell under apocalypse contention.
+func TestApocalypse_HeavyMultiWaveQuotaContention(t *testing.T) {
+	ctx := context.Background()
+	rdb, mr := newMiniRedisClient(t)
+
+	luaBytes, err := os.ReadFile(filepath.Join("..", "..", "internal", "booking", "scripts", "decr_quota.lua"))
+	require.NoError(t, err)
+	decrLua := string(luaBytes)
+
+	const waves = 2
+	const perWave = 1000
+	const totalWorkers = waves * perWave
+	const initialQuota = 50
+	quotaKey := fmt.Sprintf("quota:%s:APOCALYPSE", uuid.NewString())
+	require.NoError(t, mr.Set(quotaKey, fmt.Sprintf("%d", initialQuota)))
+
+	var winners, soldOut, errs atomic.Int64
+	latencies := make([]time.Duration, totalWorkers)
+
+	wallStart := time.Now()
+	for w := 0; w < waves; w++ {
+		gate := make(chan struct{})
+		var wg sync.WaitGroup
+		wg.Add(perWave)
+		offset := w * perWave
+
+		for i := 0; i < perWave; i++ {
+			go func(idx int) {
+				defer wg.Done()
+				<-gate
+				t0 := time.Now()
+				res, evalErr := rdb.Eval(ctx, decrLua, []string{quotaKey}, 1).Int64()
+				latencies[offset+idx] = time.Since(t0)
+				if evalErr != nil {
+					errs.Add(1)
+					return
+				}
+				if res >= 0 {
+					winners.Add(1)
+				} else if res == -1 {
+					soldOut.Add(1)
+				} else {
+					errs.Add(1)
+				}
+			}(i)
+		}
+		close(gate)
+		wg.Wait()
+	}
+
+	stats := computeStats(latencies, time.Since(wallStart))
+	remaining, err := mr.Get(quotaKey)
+	require.NoError(t, err)
+
+	t.Logf("APOCALYPSE_2000_MULTIWAVE total=%d waves=%d quota=%d winners=%d soldout=%d remaining=%s errs=%d rps=%.1f p50=%s p95=%s p99=%s",
+		stats.Total, waves, initialQuota, winners.Load(), soldOut.Load(), remaining, errs.Load(), stats.RPS, stats.P50, stats.P95, stats.P99)
+
+	require.Zero(t, errs.Load())
+	require.Equal(t, int64(initialQuota), winners.Load(), "ZERO OVERSELL under 2000 multi-wave workers")
+	require.Equal(t, int64(totalWorkers-initialQuota), soldOut.Load())
+	require.Equal(t, "0", remaining)
+}

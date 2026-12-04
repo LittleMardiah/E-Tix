@@ -2152,3 +2152,8 @@ Status Akhir: ✅ READY FOR PORTFOLIO & DEMO.
 - Temuan & Fix: Menambahkan global http.MaxBytesReader (1 MiB JSON, 6 MiB multipart) di backend/cmd/api/main.go untuk mencegah OOM dari payload oversized.
 - Menambahkan backend/tests/stress/adversarial_security_test.go (1,000-worker brutal flood, 200-req Auth/RBAC/token tampering, 7-vektor malformed/oversized/injection fuzzing) dan memperluas live_stress_test.go + .github/workflows/stress-test.yml dengan profil `brutal` + live RBAC & webhook forgery tests.
 - Menulis docs/ADVERSARIAL_REDTEAM_REPORT.md; verifikasi lokal BUILD_EXIT=0, VET_EXIT=0, STRESS_EXIT=0, LIVE_COMPILE_EXIT=0.
+
+---
+[2026-12-04] APOCALYPSE CAPACITY PROFILE & TUNING
+- Menambahkan profil `apocalypse` di .github/workflows/stress-test.yml (timeout 45m) dan backend/tests/stress/live_stress_test.go (3x1000 multi-wave catalog flood, 1000 live seat war, 600 auth spike, MaxIdleConns 1500, timeout 30s).
+- Menambahkan TestApocalypse_HeavyMultiWaveQuotaContention (2x1000 workers vs kuota 50 -> 50 winners, 0 oversell, rps=3263.1, p99=298.83ms) dan menulis laporan kapasitas di docs/CAPACITY_AND_APOCALYPSE_REPORT.md.

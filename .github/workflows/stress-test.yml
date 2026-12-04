@@ -12,6 +12,7 @@ on:
           - standard
           - extreme
           - brutal
+          - apocalypse
   push:
     branches:
       - main
@@ -23,7 +24,7 @@ jobs:
   stress-test:
     name: Go Race & Live Stress Suite (${{ inputs.profile || 'standard' }})
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    timeout-minutes: 45
 
     services:
       postgres:

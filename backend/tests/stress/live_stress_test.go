@@ -43,6 +43,8 @@ func stressBaseURL() string {
 
 func stressProfile() string {
 	switch strings.ToLower(strings.TrimSpace(os.Getenv("STRESS_PROFILE"))) {
+	case "apocalypse":
+		return "apocalypse"
 	case "brutal":
 		return "brutal"
 	case "extreme":
@@ -97,6 +99,7 @@ func TestLiveStress_FullSuite(t *testing.T) {
 	baseURL := stressBaseURL()
 	profile := stressProfile()
 
+	readWaves := 1
 	readConcurrency := 200
 	seatWarConcurrency := 200
 	bruteForceCount := 150
@@ -109,20 +112,25 @@ func TestLiveStress_FullSuite(t *testing.T) {
 		readConcurrency = 1000
 		seatWarConcurrency = 600
 		bruteForceCount = 400
+	case "apocalypse":
+		readWaves = 3
+		readConcurrency = 1000
+		seatWarConcurrency = 1000
+		bruteForceCount = 600
 	}
 
 	transport := &http.Transport{
-		MaxIdleConns:        600,
-		MaxIdleConnsPerHost: 600,
+		MaxIdleConns:        1500,
+		MaxIdleConnsPerHost: 1500,
 		IdleConnTimeout:     30 * time.Second,
 	}
-	client := &http.Client{Transport: transport, Timeout: 15 * time.Second}
+	client := &http.Client{Transport: transport, Timeout: 30 * time.Second}
 
 	// Authenticate once before hammering /auth/login so the IP rate limit does not block our setup.
 	accessToken := loginSeedUser(t, client, baseURL, "m.arif250602@gmail.com", "password123")
 
 	// -------------------------------------------------------------------------
-	// 1. Catalog & Read Burst
+	// 1. Catalog & Read Burst (Sustained Multi-Wave in apocalypse profile)
 	// -------------------------------------------------------------------------
 	t.Run("1_CatalogReadBurst", func(t *testing.T) {
 		endpoints := []string{
@@ -131,44 +139,49 @@ func TestLiveStress_FullSuite(t *testing.T) {
 			"/events",
 			"/events/33333333-3333-3333-3333-333333333333",
 		}
+		totalReqs := readWaves * readConcurrency
 		var s2xx, s409, s429, s5xx, sOth atomic.Int64
-		latencies := make([]time.Duration, readConcurrency)
-		gate := make(chan struct{})
-		var wg sync.WaitGroup
-		wg.Add(readConcurrency)
-
-		for i := 0; i < readConcurrency; i++ {
-			go func(idx int) {
-				defer wg.Done()
-				<-gate
-				target := baseURL + endpoints[idx%len(endpoints)]
-				t0 := time.Now()
-				resp, err := client.Get(target)
-				latencies[idx] = time.Since(t0)
-				if err != nil {
-					s5xx.Add(1)
-					return
-				}
-				_, _ = io.Copy(io.Discard, resp.Body)
-				_ = resp.Body.Close()
-				switch {
-				case resp.StatusCode >= 200 && resp.StatusCode < 300:
-					s2xx.Add(1)
-				case resp.StatusCode == http.StatusConflict:
-					s409.Add(1)
-				case resp.StatusCode == http.StatusTooManyRequests:
-					s429.Add(1)
-				case resp.StatusCode >= 500:
-					s5xx.Add(1)
-				default:
-					sOth.Add(1)
-				}
-			}(i)
-		}
+		latencies := make([]time.Duration, totalReqs)
 
 		start := time.Now()
-		close(gate)
-		wg.Wait()
+		for wave := 0; wave < readWaves; wave++ {
+			gate := make(chan struct{})
+			var wg sync.WaitGroup
+			wg.Add(readConcurrency)
+			offset := wave * readConcurrency
+
+			for i := 0; i < readConcurrency; i++ {
+				go func(idx int) {
+					defer wg.Done()
+					<-gate
+					target := baseURL + endpoints[idx%len(endpoints)]
+					t0 := time.Now()
+					resp, err := client.Get(target)
+					latencies[offset+idx] = time.Since(t0)
+					if err != nil {
+						s5xx.Add(1)
+						return
+					}
+					_, _ = io.Copy(io.Discard, resp.Body)
+					_ = resp.Body.Close()
+					switch {
+					case resp.StatusCode >= 200 && resp.StatusCode < 300:
+						s2xx.Add(1)
+					case resp.StatusCode == http.StatusConflict:
+						s409.Add(1)
+					case resp.StatusCode == http.StatusTooManyRequests:
+						s429.Add(1)
+					case resp.StatusCode >= 500:
+						s5xx.Add(1)
+					default:
+						sOth.Add(1)
+					}
+				}(i)
+			}
+
+			close(gate)
+			wg.Wait()
+		}
 		stats := computeStats(latencies, time.Since(start))
 
 		sum := scenarioSummary{
