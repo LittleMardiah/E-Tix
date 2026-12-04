@@ -10,6 +10,68 @@
 body {
   color: var(--foreground);
   background: var(--background);
+  font-family: var(--font-sans), -apple-system, BlinkMacSystemFont, sans-serif;
+}
+
+/* Model 16 Editorial Theme Tokens (scoped to .m16-root so other app routes stay intact) */
+.m16-root {
+  --m16-bg: #09090c;
+  --m16-surface: #111116;
+  --m16-surface-alt: #181820;
+  --m16-surface-inset: #0d0d12;
+  --m16-ink: #f3f0ea;
+  --m16-muted: #a6a1b2;
+  --m16-subtle: #6e697a;
+  --m16-line: rgba(243, 240, 234, 0.09);
+  --m16-line-strong: rgba(243, 240, 234, 0.18);
+  --m16-gold: #d4af7a;
+  --m16-gold-soft: rgba(212, 175, 122, 0.13);
+  --m16-emerald: #48c78e;
+  --m16-amber: #f0b15a;
+  --m16-danger: #e06c75;
+  --m16-ambient: radial-gradient(
+    ellipse 65% 44% at 50% 0%,
+    rgba(212, 175, 122, 0.11),
+    transparent 72%
+  );
+  --m16-shadow: 0 36px 90px -28px rgba(0, 0, 0, 0.85);
+
+  background-color: var(--m16-bg);
+  color: var(--m16-ink);
+  transition:
+    background-color 0.45s cubic-bezier(0.22, 1, 0.36, 1),
+    color 0.45s cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.m16-root[data-theme="light"] {
+  --m16-bg: #f6f4ef;
+  --m16-surface: #ffffff;
+  --m16-surface-alt: #efece5;
+  --m16-surface-inset: #e7e2d8;
+  --m16-ink: #141318;
+  --m16-muted: #524e5c;
+  --m16-subtle: #827d8f;
+  --m16-line: rgba(20, 19, 24, 0.09);
+  --m16-line-strong: rgba(20, 19, 24, 0.18);
+  --m16-gold: #9e7b47;
+  --m16-gold-soft: rgba(158, 123, 71, 0.12);
+  --m16-emerald: #1e7a56;
+  --m16-amber: #b9721b;
+  --m16-danger: #b8424a;
+  --m16-ambient: radial-gradient(
+    ellipse 65% 42% at 50% 0%,
+    rgba(158, 123, 71, 0.09),
+    transparent 70%
+  );
+  --m16-shadow: 0 28px 70px -28px rgba(20, 19, 24, 0.14);
+}
+
+.m16-serif {
+  font-family: var(--font-serif), Georgia, serif;
+}
+
+.m16-mono {
+  font-family: var(--font-mono), ui-monospace, SFMono-Regular, monospace;
 }
 
 @layer utilities {
